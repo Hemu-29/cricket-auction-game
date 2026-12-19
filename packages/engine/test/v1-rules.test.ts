@@ -8,6 +8,7 @@ import {
   RULESET_2025_MEGA_PARTIAL,
   SAMPLE_FRANCHISES,
   SAMPLE_RULESET,
+  SEASON_CATALOGUE,
   buildAuctionInit,
   buildReplayTimeline,
   createCustomRuleset,
@@ -262,5 +263,38 @@ describe('real IPL dataset and realistic bot pacing', () => {
       }
     }
     expect(delays.size).toBeGreaterThan(1);
+  });
+
+  it('locks a franchise out of bidding after passing on the current lot', () => {
+    const a = new Auction({
+      ruleset: SAMPLE_RULESET,
+      franchises: SAMPLE_FRANCHISES,
+      players: [mkPlayer({ id: 'p1', basePrice: 50 }), mkPlayer({ id: 'p2', basePrice: 50 })],
+      seed: 1,
+    });
+    a.start(0);
+    expect(a.passLot({ franchiseId: 'har', commandId: 'pass-1', now: 100 }).ok).toBe(true);
+    expect(a.bid({ franchiseId: 'har', amount: 50, commandId: 'b-har', now: 200 })).toMatchObject({ ok: false, reason: 'PASSED' });
+    // Another franchise can still bid and win
+    expect(a.bid({ franchiseId: 'sol', amount: 50, commandId: 'b-sol', now: 300 }).ok).toBe(true);
+    a.tick(15000);
+    expect(a.results[0]).toMatchObject({ outcome: 'SOLD', franchiseId: 'sol', price: 50 });
+  });
+
+  it('provides IPL Clean Slate Mega Auction with 0 players and full 120 Cr purses for all 10 teams', () => {
+    expect(SEASON_CATALOGUE.some((c) => c.id === 'sample-mega-v1')).toBe(false);
+    const cleanEntry = SEASON_CATALOGUE.find((c) => c.id === 'ipl-clean-slate-mega');
+    expect(cleanEntry?.title).toBe('IPL Clean Slate Mega Auction');
+
+    const init = buildAuctionInit({ seasonId: 'ipl-clean-slate-mega', seed: 42, includeRetentions: true });
+    expect(init.retentions).toHaveLength(0);
+    expect(init.franchises).toHaveLength(10);
+    expect(init.players).toHaveLength(IPL_PLAYERS.length);
+
+    const a = new Auction(init);
+    for (const f of a.franchises) {
+      expect(f.squad).toHaveLength(0);
+      expect(f.purse).toBe(12000);
+    }
   });
 });

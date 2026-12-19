@@ -15,6 +15,13 @@ export interface RoomParticipant {
   muted: boolean;
 }
 
+export interface JoinRequest {
+  clientId: string;
+  displayName: string;
+  asSpectator: boolean;
+  requestedAt: number;
+}
+
 export interface ChatMessage {
   id: string;
   clientId: string;
@@ -29,6 +36,7 @@ export interface PublicRoomSummary {
   roomId: string;
   code: string;
   title: string;
+  visibility: RoomVisibility;
   seasonId: string;
   seasonTitle: string;
   format: string;
@@ -37,6 +45,7 @@ export interface PublicRoomSummary {
   status: string;
   occupiedSeats: number;
   totalSeats: number;
+  onlineCount: number;
   spectatorsCount: number;
   spectatorsAllowed: boolean;
   aiFill: boolean;
@@ -56,6 +65,7 @@ export interface RoomConfigPayload {
   displayName: string;
   clientId: string;
   preferredFranchiseId?: string;
+  ownerAsSpectator?: boolean;
 }
 
 export interface RoomSnapshotEnvelope {
@@ -70,6 +80,7 @@ export interface RoomSnapshotEnvelope {
   spectatorsAllowed: boolean;
   ownerClientId: string;
   participants: RoomParticipant[];
+  joinRequests?: JoinRequest[];
   chat: ChatMessage[];
   auction: AuctionSnapshot;
   events: AuctionEvent[];

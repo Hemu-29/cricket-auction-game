@@ -1,27 +1,44 @@
 import { useEffect, useState } from 'react';
+import { io } from 'socket.io-client';
 import {
   IPL_FRANCHISES,
-  SAMPLE_FRANCHISES,
   SEASON_CATALOGUE,
   TIMER_PROFILES,
-  buildAuctionInit,
   findCatalogueEntry,
   formatLakh,
-  runDeterministicSimulation,
   type AiDifficulty,
   type CustomRulesetInput,
 } from '@cricket/engine';
 import { Backdrop } from '../Backdrop';
+import { BrandLogo } from './Arena';
+import { BroadcastSelect, type SelectOption } from './FormControls';
 import { saveProfile, type UserProfile } from '../storage';
 import type { SoloConfig } from '../host';
-import type { ReplaySource } from './ReplayViewer';
 
-export type NavTab = 'HOME' | 'SOLO' | 'CREATE' | 'PUBLIC' | 'HISTORY' | 'CAREER';
+const DIFFICULTY_OPTIONS: SelectOption<AiDifficulty>[] = [
+  { value: 'casual', label: 'Casual', hint: 'Forgiving budgets', swatch: '#10b981' },
+  { value: 'competitive', label: 'Competitive', hint: 'Balanced valuation', swatch: '#2563eb' },
+  { value: 'ruthless', label: 'Ruthless', hint: 'Aggressive bidding', swatch: '#dc2626' },
+];
+
+const TIMER_OPTIONS: SelectOption<'standard' | 'fast' | 'blitz'>[] = [
+  { value: 'standard', label: 'Standard', hint: '12s / 8s clock', badge: '12s' },
+  { value: 'fast', label: 'Fast', hint: '7s / 5s clock', badge: '7s' },
+  { value: 'blitz', label: 'Blitz', hint: '4s / 3s clock', badge: '4s' },
+];
+
+const VISIBILITY_OPTIONS: SelectOption<'PRIVATE' | 'PUBLIC'>[] = [
+  { value: 'PRIVATE', label: 'Private Room', hint: 'Code or invite link', swatch: '#f59e0b' },
+  { value: 'PUBLIC', label: 'Public Room', hint: 'Listed in browser', swatch: '#10b981' },
+];
+
+export type NavTab = 'HOME' | 'SOLO' | 'CREATE' | 'PUBLIC' | 'CAREER';
 
 interface PublicRoomItem {
   roomId: string;
   code: string;
   title: string;
+  visibility: 'PUBLIC' | 'PRIVATE';
   seasonTitle: string;
   format: string;
   rulesMode: string;
@@ -29,6 +46,7 @@ interface PublicRoomItem {
   status: string;
   occupiedSeats: number;
   totalSeats: number;
+  onlineCount?: number;
   spectatorsCount: number;
   spectatorsAllowed: boolean;
   aiDifficulty: AiDifficulty;
@@ -39,13 +57,12 @@ export function TopNav({ tab, setTab }: { tab: NavTab; setTab: (t: NavTab) => vo
     { id: 'HOME', label: 'Home' },
     { id: 'SOLO', label: 'Solo Auction' },
     { id: 'CREATE', label: 'Create Room' },
-    { id: 'PUBLIC', label: 'Public Rooms' },
-    { id: 'HISTORY', label: 'Historical & Replay' },
+    { id: 'PUBLIC', label: 'Join Rooms' },
     { id: 'CAREER', label: 'Career & Settings' },
   ];
   return (
     <nav className="topnav" aria-label="Main navigation">
-      <strong className="brand">Gavel Night</strong>
+      <BrandLogo />
       <div className="nav-links">
         {items.map((it) => (
           <button
@@ -68,16 +85,21 @@ export function HomeView({ setTab, onQuickSolo }: { setTab: (t: NavTab) => void;
       <div className="select-inner">
         <TopNav tab="HOME" setTab={setTab} />
         <section className="hero-block">
-          <p className="kicker">IPL-first · Server-authoritative · 2.5D Auction Arena</p>
-          <h1 className="title">Gavel Night</h1>
-          <p className="lede">
-            Run a full franchise auction against seeded AI managers or real friends in private and public rooms.
-            Retentions, Raise-and-Match RTM, accelerated rounds, and deterministic event replay.
-          </p>
-          <div className="hero-ctas">
-            <button className="cta" onClick={onQuickSolo}>Play Solo Auction</button>
-            <button className="ghost lg-ghost" onClick={() => setTab('CREATE')}>Create Multiplayer Room</button>
-            <button className="ghost lg-ghost" onClick={() => setTab('PUBLIC')}>Join by Code / Public</button>
+          <div className="hero-copy">
+            <p className="kicker">Live Cricket Auction · Solo &amp; Multiplayer</p>
+            <h1 className="title">Gavel Night</h1>
+            <p className="lede">
+              Lead your IPL franchise into the auction room against smart AI rivals or play live with friends in public and private rooms.
+              Retentions, Raise-and-Match RTM, accelerated rounds, and live broadcast bidding.
+            </p>
+            <div className="hero-ctas">
+              <button className="cta" onClick={onQuickSolo}>Play Solo Auction</button>
+              <button className="ghost lg-ghost" onClick={() => setTab('CREATE')}>Create Multiplayer Room</button>
+              <button className="ghost lg-ghost" onClick={() => setTab('PUBLIC')}>Join Rooms</button>
+            </div>
+          </div>
+          <div className="hero-art">
+            <img src="/hero-auction-combo.jpg" alt="Cricket auction bidding paddle, auctioneer gavel, trophy, and stadium broadcast stage" />
           </div>
         </section>
 
@@ -85,17 +107,17 @@ export function HomeView({ setTab, onQuickSolo }: { setTab: (t: NavTab) => void;
           <article className="mode-card" onClick={() => setTab('SOLO')}>
             <span className="badge sm">SOLO MODE</span>
             <h3>Solo Franchise</h3>
-            <p>Pick Mega or Mini rules, choose AI difficulty, test retentions &amp; RTM, and review coach insights.</p>
+            <p>Pick Mega, Clean Slate, or Mini rules, choose AI difficulty, test retentions &amp; RTM, and review live coach insights.</p>
           </article>
           <article className="mode-card" onClick={() => setTab('CREATE')}>
             <span className="badge sm">MULTIPLAYER</span>
             <h3>Private &amp; Public Rooms</h3>
-            <p>Invite friends via 6-character code or link. Supports custom rule overrides, spectators, and AI fill.</p>
+            <p>Pick your team or spectate, invite friends via room code, approve join requests, and customize room rules.</p>
           </article>
-          <article className="mode-card" onClick={() => setTab('HISTORY')}>
-            <span className="badge sm">CATALOGUE</span>
-            <h3>Rulesets &amp; Replay</h3>
-            <p>Inspect season rulesets with provenance badges and scrub any completed auction in the Replay Viewer.</p>
+          <article className="mode-card" onClick={() => setTab('PUBLIC')}>
+            <span className="badge sm">LIVE BROWSER</span>
+            <h3>Join Rooms</h3>
+            <p>Browse all open public &amp; private rooms or enter a room code to join immediately or request host approval.</p>
           </article>
         </section>
       </div>
@@ -114,7 +136,8 @@ export function SoloSetupView({
 }) {
   const [seasonId, setSeasonId] = useState(SEASON_CATALOGUE[0]!.id);
   const entry = findCatalogueEntry(seasonId);
-  const franchisePool = entry.useIplData ? IPL_FRANCHISES : SAMPLE_FRANCHISES;
+  const franchisePool = IPL_FRANCHISES;
+  const retentionsSupported = Boolean(entry.ruleset.retention?.enabled);
   const [franchiseId, setFranchiseId] = useState(() =>
     franchisePool.some((f) => f.id === profile.favoriteFranchiseId) ? profile.favoriteFranchiseId : franchisePool[0]!.id
   );
@@ -136,11 +159,11 @@ export function SoloSetupView({
       <Backdrop hot={false} />
       <div className="select-inner">
         <TopNav tab="SOLO" setTab={setTab} />
-        <p className="kicker">Solo Simulation · Deterministic Seed · 9 AI Managers</p>
+        <p className="kicker">Solo Career · 10 IPL Franchises · 9 AI Rivals</p>
         <h1 className="title sm">Solo Auction Setup</h1>
 
         <div className="setup-section">
-          <h2>1. Season &amp; Ruleset</h2>
+          <h2>1. Choose Format &amp; Season</h2>
           <div className="season-grid">
             {SEASON_CATALOGUE.map((c) => (
               <button
@@ -150,8 +173,8 @@ export function SoloSetupView({
                 onClick={() => setSeasonId(c.id)}
               >
                 <div className="season-top">
-                  <span className="badge sm">{c.ruleset.format}</span>
-                  <span className="badge sm">{c.ruleset.verification}</span>
+                  <span className="badge sm">{c.ruleset.format} AUCTION</span>
+                  <span className="badge sm">₹{c.ruleset.purse / 100} CR PURSE</span>
                 </div>
                 <strong>{c.title}</strong>
                 <span>{c.subtitle}</span>
@@ -163,31 +186,40 @@ export function SoloSetupView({
           </div>
         </div>
 
-        <div className="setup-controls">
-          <label className="field">
-            <span>AI Difficulty</span>
-            <select value={difficulty} onChange={(e) => setDifficulty(e.target.value as AiDifficulty)}>
-              <option value="casual">Casual (forgiving budgets)</option>
-              <option value="competitive">Competitive (balanced)</option>
-              <option value="ruthless">Ruthless (aggressive bidding)</option>
-            </select>
-          </label>
-          <label className="field">
-            <span>Auction Timer</span>
-            <select value={timerKey} onChange={(e) => setTimerKey(e.target.value as 'standard' | 'fast' | 'blitz')}>
-              <option value="standard">Standard (12s / 8s)</option>
-              <option value="fast">Fast (7s / 5s)</option>
-              <option value="blitz">Blitz (4s / 3s)</option>
-            </select>
-          </label>
-          <label className="field">
-            <span>Random Seed</span>
-            <input value={seedText} onChange={(e) => setSeedText(e.target.value)} placeholder="2025" />
-          </label>
-          <label className="check-field">
-            <input type="checkbox" checked={includeRetentions} onChange={(e) => setIncludeRetentions(e.target.checked)} />
-            <span>Pre-auction Retentions</span>
-          </label>
+        <div className="setup-panel">
+          <div className="setup-controls">
+            <div className="field">
+              <span className="field-label">AI Difficulty</span>
+              <BroadcastSelect
+                ariaLabel="AI Difficulty"
+                value={difficulty}
+                options={DIFFICULTY_OPTIONS}
+                onChange={setDifficulty}
+              />
+            </div>
+            <div className="field">
+              <span className="field-label">Auction Timer</span>
+              <BroadcastSelect
+                ariaLabel="Auction Timer"
+                value={timerKey}
+                options={TIMER_OPTIONS}
+                onChange={setTimerKey}
+              />
+            </div>
+            <label className="field">
+              <span className="field-label">Player Shuffle Code</span>
+              <input value={seedText} onChange={(e) => setSeedText(e.target.value)} placeholder="2025" />
+            </label>
+            <label className="check-field">
+              <input
+                type="checkbox"
+                checked={retentionsSupported && includeRetentions}
+                disabled={!retentionsSupported}
+                onChange={(e) => setIncludeRetentions(e.target.checked)}
+              />
+              <span>{retentionsSupported ? 'Pre-auction Retentions' : 'Retentions (0 · Clean Slate)'}</span>
+            </label>
+          </div>
         </div>
 
         <fieldset className="picker">
@@ -213,7 +245,7 @@ export function SoloSetupView({
             franchiseId,
             seasonId,
             difficulty,
-            includeRetentions,
+            includeRetentions: retentionsSupported && includeRetentions,
             seed: Number.parseInt(seedText, 10) || Math.floor(Math.random() * 1e6),
             customOverrides: timerKey !== 'standard' ? { timer: TIMER_PROFILES[timerKey], timerLabel: timerKey } : undefined,
           })}
@@ -229,19 +261,25 @@ export function RoomCreateView({
   profile,
   setTab,
   onJoinedRoom,
+  onDirtyChange,
 }: {
   profile: UserProfile;
   setTab: (t: NavTab) => void;
   onJoinedRoom: (params: { roomId: string; code: string; inviteToken?: string }) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const [title, setTitle] = useState(`${profile.displayName}'s Auction`);
-  const [visibility, setVisibility] = useState<'PUBLIC' | 'PRIVATE'>('PRIVATE');
+  const defaultTitle = `${profile.displayName}'s Auction`;
+  const [title, setTitle] = useState(defaultTitle);
+  const [visibility, setVisibility] = useState<'PUBLIC' | 'PRIVATE'>('PUBLIC');
   const [seasonId, setSeasonId] = useState(SEASON_CATALOGUE[0]!.id);
   const [aiFill, setAiFill] = useState(true);
   const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>('competitive');
   const [spectatorsAllowed, setSpectatorsAllowed] = useState(true);
   const [includeRetentions, setIncludeRetentions] = useState(true);
   const [useCustom, setUseCustom] = useState(false);
+  const [ownerChoice, setOwnerChoice] = useState<string>(() =>
+    IPL_FRANCHISES.some((f) => f.id === profile.favoriteFranchiseId) ? profile.favoriteFranchiseId : IPL_FRANCHISES[0]!.id
+  );
 
   const base = findCatalogueEntry(seasonId).ruleset;
   const [purseCr, setPurseCr] = useState(Math.round(base.purse / 100));
@@ -263,6 +301,11 @@ export function RoomCreateView({
     setAcceleratedEnabled(Boolean(base.accelerated?.enabled));
   }, [seasonId, base.purse, base.squadMin, base.squadMax, base.overseasMax, base.rtm?.enabled, base.accelerated?.enabled]);
 
+  useEffect(() => {
+    onDirtyChange?.(useCustom || title.trim() !== defaultTitle);
+    return () => onDirtyChange?.(false);
+  }, [useCustom, title, defaultTitle, onDirtyChange]);
+
   async function handleCreate() {
     setBusy(true);
     setError('');
@@ -280,6 +323,7 @@ export function RoomCreateView({
           }
         : undefined;
 
+      const ownerAsSpectator = ownerChoice === '__SPECTATE__';
       const res = await fetch('/api/rooms', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -290,21 +334,23 @@ export function RoomCreateView({
           aiFill,
           aiDifficulty,
           spectatorsAllowed,
-          includeRetentions,
+          includeRetentions: Boolean(base.retention?.enabled) && includeRetentions,
           customOverrides,
           displayName: profile.displayName,
           clientId: profile.clientId,
-          preferredFranchiseId: profile.favoriteFranchiseId,
+          preferredFranchiseId: ownerAsSpectator ? undefined : ownerChoice,
+          ownerAsSpectator,
         }),
       });
       const json = await res.json();
       if (!res.ok) {
-        setError(json.error || 'Could not create room. Is the multiplayer server running?');
+        setError(json.error || 'Could not create room right now. Please try again.');
         return;
       }
+      onDirtyChange?.(false);
       onJoinedRoom({ roomId: json.roomId, code: json.code, inviteToken: json.inviteToken });
     } catch {
-      setError('Cannot reach multiplayer server (port 4000). Start it with npm run dev:server.');
+      setError('Unable to connect to live rooms right now. Please try again shortly.');
     } finally {
       setBusy(false);
     }
@@ -315,69 +361,124 @@ export function RoomCreateView({
       <Backdrop hot={false} />
       <div className="select-inner">
         <TopNav tab="CREATE" setTab={setTab} />
-        <p className="kicker">Server-Authoritative Room · Socket.IO</p>
+        <p className="kicker">Live Multiplayer · Host &amp; Play With Friends</p>
         <h1 className="title sm">Create Multiplayer Room</h1>
 
-        <div className="setup-controls">
-          <label className="field">
-            <span>Room Title</span>
-            <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={40} />
-          </label>
-          <label className="field">
-            <span>Visibility</span>
-            <select value={visibility} onChange={(e) => setVisibility(e.target.value as 'PUBLIC' | 'PRIVATE')}>
-              <option value="PRIVATE">Private (Code / Invite Link)</option>
-              <option value="PUBLIC">Public (Listed in Browser)</option>
-            </select>
-          </label>
-          <label className="field">
-            <span>Season / Ruleset</span>
-            <select value={seasonId} onChange={(e) => setSeasonId(e.target.value)}>
-              {SEASON_CATALOGUE.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
-            </select>
-          </label>
-          <label className="field">
-            <span>AI Difficulty</span>
-            <select value={aiDifficulty} onChange={(e) => setAiDifficulty(e.target.value as AiDifficulty)}>
-              <option value="casual">Casual</option>
-              <option value="competitive">Competitive</option>
-              <option value="ruthless">Ruthless</option>
-            </select>
-          </label>
-        </div>
+        <div className="setup-panel">
+          <div className="setup-controls">
+            <label className="field">
+              <span className="field-label">Room Title</span>
+              <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={40} />
+            </label>
+            <div className="field">
+              <span className="field-label">Visibility</span>
+              <BroadcastSelect
+                ariaLabel="Visibility"
+                value={visibility}
+                options={VISIBILITY_OPTIONS}
+                onChange={setVisibility}
+              />
+            </div>
+            <div className="field">
+              <span className="field-label">Season / Ruleset</span>
+              <BroadcastSelect
+                ariaLabel="Season or Ruleset"
+                value={seasonId}
+                options={SEASON_CATALOGUE.map((c) => ({
+                  value: c.id,
+                  label: c.title,
+                  hint: c.subtitle,
+                  badge: c.ruleset.format,
+                }))}
+                onChange={setSeasonId}
+              />
+            </div>
+            <div className="field">
+              <span className="field-label">AI Difficulty</span>
+              <BroadcastSelect
+                ariaLabel="AI Difficulty"
+                value={aiDifficulty}
+                options={DIFFICULTY_OPTIONS}
+                onChange={setAiDifficulty}
+              />
+            </div>
+          </div>
 
-        <div className="setup-checks">
-          <label className="check-field"><input type="checkbox" checked={aiFill} onChange={(e) => setAiFill(e.target.checked)} /><span>AI Fill Open Franchises</span></label>
-          <label className="check-field"><input type="checkbox" checked={spectatorsAllowed} onChange={(e) => setSpectatorsAllowed(e.target.checked)} /><span>Allow Spectators</span></label>
-          <label className="check-field"><input type="checkbox" checked={includeRetentions} onChange={(e) => setIncludeRetentions(e.target.checked)} /><span>Pre-auction Retentions</span></label>
-          <label className="check-field"><input type="checkbox" checked={useCustom} onChange={(e) => setUseCustom(e.target.checked)} /><span>Enable Custom Rule Overrides</span></label>
+          <div className="setup-checks">
+            <label className="check-field"><input type="checkbox" checked={aiFill} onChange={(e) => setAiFill(e.target.checked)} /><span>AI Fill Open Franchises</span></label>
+            <label className="check-field"><input type="checkbox" checked={spectatorsAllowed} onChange={(e) => setSpectatorsAllowed(e.target.checked)} /><span>Allow Spectators</span></label>
+            <label className="check-field">
+              <input
+                type="checkbox"
+                checked={Boolean(base.retention?.enabled) && includeRetentions}
+                disabled={!base.retention?.enabled}
+                onChange={(e) => setIncludeRetentions(e.target.checked)}
+              />
+              <span>{base.retention?.enabled ? 'Pre-auction Retentions' : 'Retentions (0 · Clean Slate)'}</span>
+            </label>
+            <label className="check-field"><input type="checkbox" checked={useCustom} onChange={(e) => setUseCustom(e.target.checked)} /><span>Custom Room Rules</span></label>
+          </div>
         </div>
 
         {useCustom && (
           <div className="custom-box">
-            <p className="badge custom">CUSTOM ROOM · OVERRIDES WILL BE LOGGED IN LOBBY</p>
+            <p className="badge custom">CUSTOM RULES ACTIVE · VISIBLE TO ALL PLAYERS IN LOBBY</p>
             <div className="setup-controls">
-              <label className="field"><span>Purse (Cr)</span><input type="number" min={20} max={300} value={purseCr} onChange={(e) => setPurseCr(Number(e.target.value))} /></label>
-              <label className="field"><span>Squad Min</span><input type="number" min={5} max={25} value={squadMin} onChange={(e) => setSquadMin(Number(e.target.value))} /></label>
-              <label className="field"><span>Squad Max</span><input type="number" min={10} max={30} value={squadMax} onChange={(e) => setSquadMax(Number(e.target.value))} /></label>
-              <label className="field"><span>Overseas Max</span><input type="number" min={1} max={12} value={overseasMax} onChange={(e) => setOverseasMax(Number(e.target.value))} /></label>
-              <label className="field">
-                <span>Timer</span>
-                <select value={timerKey} onChange={(e) => setTimerKey(e.target.value as 'standard' | 'fast' | 'blitz')}>
-                  <option value="standard">Standard (12s/8s)</option>
-                  <option value="fast">Fast (7s/5s)</option>
-                  <option value="blitz">Blitz (4s/3s)</option>
-                </select>
-              </label>
+              <label className="field"><span className="field-label">Purse (Cr)</span><input type="number" min={20} max={300} value={purseCr} onChange={(e) => setPurseCr(Number(e.target.value))} /></label>
+              <label className="field"><span className="field-label">Squad Min</span><input type="number" min={5} max={25} value={squadMin} onChange={(e) => setSquadMin(Number(e.target.value))} /></label>
+              <label className="field"><span className="field-label">Squad Max</span><input type="number" min={10} max={30} value={squadMax} onChange={(e) => setSquadMax(Number(e.target.value))} /></label>
+              <label className="field"><span className="field-label">Overseas Max</span><input type="number" min={1} max={12} value={overseasMax} onChange={(e) => setOverseasMax(Number(e.target.value))} /></label>
+              <div className="field">
+                <span className="field-label">Timer</span>
+                <BroadcastSelect
+                  ariaLabel="Timer"
+                  value={timerKey}
+                  options={TIMER_OPTIONS}
+                  onChange={setTimerKey}
+                />
+              </div>
               <label className="check-field"><input type="checkbox" checked={rtmEnabled} onChange={(e) => setRtmEnabled(e.target.checked)} /><span>RTM Enabled</span></label>
               <label className="check-field"><input type="checkbox" checked={acceleratedEnabled} onChange={(e) => setAcceleratedEnabled(e.target.checked)} /><span>Accelerated Rounds</span></label>
             </div>
           </div>
         )}
 
+        <fieldset className="picker">
+          <legend>Choose Your Team (or Spectate as Host)</legend>
+          <div className="picker-grid">
+            {IPL_FRANCHISES.map((x) => (
+              <label key={x.id} className={`pick ${ownerChoice === x.id ? 'on' : ''}`} style={{ ['--tc' as string]: x.color }}>
+                <input type="radio" name="create-fr" value={x.id} checked={ownerChoice === x.id} onChange={() => setOwnerChoice(x.id)} />
+                <span className="pick-head">
+                  {x.logo && <img src={x.logo} alt="" className="team-logo" />}
+                  <span className="pick-code">{x.short}</span>
+                </span>
+                <span className="pick-name">{x.name}</span>
+              </label>
+            ))}
+            <label className={`pick spectate-pick ${ownerChoice === '__SPECTATE__' ? 'on' : ''}`} style={{ ['--tc' as string]: '#475569' }}>
+              <input
+                type="radio"
+                name="create-fr"
+                value="__SPECTATE__"
+                checked={ownerChoice === '__SPECTATE__'}
+                onChange={() => setOwnerChoice('__SPECTATE__')}
+              />
+              <span className="pick-head">
+                <span className="pick-code">SPEC</span>
+              </span>
+              <span className="pick-name">Spectate Only (Manage Room, No Team)</span>
+            </label>
+          </div>
+        </fieldset>
+
         {error && <p className="error-msg">{error}</p>}
         <button className="cta" disabled={busy} onClick={() => void handleCreate()}>
-          {busy ? 'Creating Room…' : 'Create & Enter Lobby'}
+          {busy
+            ? 'Creating Room…'
+            : ownerChoice === '__SPECTATE__'
+              ? 'Create Room as Spectator Host'
+              : `Create Room as ${IPL_FRANCHISES.find((f) => f.id === ownerChoice)?.short ?? 'Team'}`}
         </button>
       </div>
     </main>
@@ -393,6 +494,7 @@ export function PublicRoomsView({
 }) {
   const [rooms, setRooms] = useState<PublicRoomItem[]>([]);
   const [codeInput, setCodeInput] = useState('');
+  const [visFilter, setVisFilter] = useState<'ALL' | 'PUBLIC' | 'PRIVATE'>('ALL');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
 
@@ -404,21 +506,40 @@ export function PublicRoomsView({
       const json = await res.json();
       setRooms(json.rooms ?? []);
     } catch {
-      setError('Multiplayer server unreachable on port 4000.');
+      setError('Unable to load live rooms right now. Please try refreshing.');
     } finally {
       setLoading(false);
     }
   };
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    void load();
+    const sock = io('/', { transports: ['websocket', 'polling'] });
+    sock.on('connect', () => {
+      sock.emit('rooms:subscribe');
+    });
+    sock.on('rooms:updated', (list: PublicRoomItem[]) => {
+      if (Array.isArray(list)) {
+        setRooms(list);
+        setLoading(false);
+        setError('');
+      }
+    });
+    return () => {
+      sock.emit('rooms:unsubscribe');
+      sock.disconnect();
+    };
+  }, []);
+
+  const filteredRooms = rooms.filter((r) => visFilter === 'ALL' || r.visibility === visFilter);
 
   return (
     <main className="select">
       <Backdrop hot={false} />
       <div className="select-inner">
         <TopNav tab="PUBLIC" setTab={setTab} />
-        <p className="kicker">Room Discovery &amp; Invites</p>
-        <h1 className="title sm">Public Rooms &amp; Join Code</h1>
+        <p className="kicker">Public &amp; Private Rooms · Host Approval for Private</p>
+        <h1 className="title sm">Join Rooms</h1>
 
         <div className="join-code-bar">
           <input
@@ -436,115 +557,55 @@ export function PublicRoomsView({
           <button className="ghost" onClick={() => void load()}>Refresh</button>
         </div>
 
+        <div className="room-filter-bar" role="tablist" aria-label="Filter rooms by visibility">
+          <button type="button" className={`room-filter-btn ${visFilter === 'ALL' ? 'on' : ''}`} onClick={() => setVisFilter('ALL')}>
+            All Rooms ({rooms.length})
+          </button>
+          <button type="button" className={`room-filter-btn ${visFilter === 'PUBLIC' ? 'on' : ''}`} onClick={() => setVisFilter('PUBLIC')}>
+            Public ({rooms.filter((r) => r.visibility === 'PUBLIC').length})
+          </button>
+          <button type="button" className={`room-filter-btn ${visFilter === 'PRIVATE' ? 'on' : ''}`} onClick={() => setVisFilter('PRIVATE')}>
+            Private ({rooms.filter((r) => r.visibility === 'PRIVATE').length})
+          </button>
+        </div>
+
         {error && <p className="error-msg">{error}</p>}
-        {loading ? <p className="muted">Loading rooms…</p> : rooms.length === 0 ? (
-          <p className="muted">No open public rooms right now. Create one or join with a private code!</p>
+        {loading ? <p className="muted">Loading live rooms…</p> : filteredRooms.length === 0 ? (
+          <p className="muted">No live rooms active right now. Create a room or enter a room code to start!</p>
         ) : (
           <div className="room-list">
-            {rooms.map((r) => (
-              <article key={r.roomId} className="room-card">
-                <div>
-                  <div className="season-top">
-                    <span className="badge sm">{r.format}</span>
-                    <span className={`badge sm ${r.rulesMode === 'CUSTOM' ? 'custom' : ''}`}>{r.rulesMode}</span>
-                    <span className="badge sm">{r.status}</span>
+            {filteredRooms.map((r) => {
+              const isPrivate = r.visibility === 'PRIVATE';
+              return (
+                <article key={r.roomId} className={`room-card ${isPrivate ? 'is-private' : ''}`}>
+                  <div>
+                    <div className="season-top">
+                      <span className="badge sm good">● LIVE · {r.onlineCount ?? 1} ONLINE</span>
+                      <span className={`badge sm ${isPrivate ? 'custom' : 'good'}`}>
+                        {isPrivate ? 'PRIVATE · APPROVAL REQUIRED' : 'PUBLIC · OPEN'}
+                      </span>
+                      <span className="badge sm">{r.format}</span>
+                      {r.rulesMode === 'CUSTOM' && <span className="badge sm custom">CUSTOM RULES</span>}
+                      <span className="badge sm">{r.status}</span>
+                    </div>
+                    <h3>{r.title} <small className="muted">({r.code})</small></h3>
+                    <p className="muted">{r.seasonTitle} · {r.occupiedSeats}/{r.totalSeats} seats · {r.spectatorsCount} spectators · AI {r.aiDifficulty}</p>
                   </div>
-                  <h3>{r.title} <small className="muted">({r.code})</small></h3>
-                  <p className="muted">{r.seasonTitle} · {r.occupiedSeats}/{r.totalSeats} seats · {r.spectatorsCount} spectators · AI {r.aiDifficulty}</p>
-                </div>
-                <div className="room-card-btns">
-                  <button className="cta sm-cta" onClick={() => onJoinCode({ code: r.code })}>Join</button>
-                  {r.spectatorsAllowed && (
-                    <button className="ghost" onClick={() => onJoinCode({ code: r.code, asSpectator: true })}>Spectate</button>
-                  )}
-                </div>
-              </article>
-            ))}
+                  <div className="room-card-btns">
+                    <button className="cta sm-cta" onClick={() => onJoinCode({ code: r.code })}>
+                      {isPrivate ? 'Request to Join' : 'Join'}
+                    </button>
+                    {r.spectatorsAllowed && (
+                      <button className="ghost" onClick={() => onJoinCode({ code: r.code, asSpectator: true })}>
+                        {isPrivate ? 'Request Spectate' : 'Spectate'}
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
-      </div>
-    </main>
-  );
-}
-
-export function HistoricalCatalogueView({
-  setTab,
-  onOpenReplay,
-}: {
-  setTab: (t: NavTab) => void;
-  onOpenReplay: (source: ReplaySource) => void;
-}) {
-  const [simSeed, setSimSeed] = useState(2025);
-
-  function launchReplay(entryId: string) {
-    const entry = findCatalogueEntry(entryId);
-    const init = buildAuctionInit({
-      seasonId: entry.id,
-      seed: simSeed,
-      includeRetentions: true,
-    });
-    const sim = runDeterministicSimulation(init, 'competitive');
-    onOpenReplay({
-      title: entry.title,
-      init,
-      events: sim.events,
-    });
-  }
-
-  return (
-    <main className="select">
-      <Backdrop hot={false} />
-      <div className="select-inner">
-        <TopNav tab="HISTORY" setTab={setTab} />
-        <p className="kicker">Data Provenance · Verification Badges · Replay</p>
-        <h1 className="title sm">Season Rulesets &amp; Replay</h1>
-        <p className="lede">
-          Historical integrity rule: seasons without fully audited official registers are marked <b>PARTIAL</b> or <b>SAMPLE</b> and never presented as authentic historical fact.
-        </p>
-
-        <div className="setup-controls">
-          <label className="field">
-            <span>Simulation Replay Seed</span>
-            <input type="number" value={simSeed} onChange={(e) => setSimSeed(Number(e.target.value) || 2025)} />
-          </label>
-        </div>
-
-        <div className="catalogue-list">
-          {SEASON_CATALOGUE.map((c) => (
-            <article key={c.id} className="cat-card">
-              <div className="cat-head">
-                <div>
-                  <div className="season-top">
-                    <span className="badge sm">{c.ruleset.format}</span>
-                    <span className="badge sm">{c.ruleset.verification}</span>
-                    <span className="badge sm">{c.ruleset.rulesMode}</span>
-                  </div>
-                  <h3>{c.title}</h3>
-                  <p className="muted">{c.subtitle}</p>
-                </div>
-                <button className="cta sm-cta" onClick={() => launchReplay(c.id)}>Simulate &amp; Replay</button>
-              </div>
-              <div className="cat-specs">
-                <span>Purse: <b>{formatLakh(c.ruleset.purse)}</b></span>
-                {c.ruleset.overallSalaryCap && <span>Overall Cap: <b>{formatLakh(c.ruleset.overallSalaryCap)}</b></span>}
-                <span>Squad: <b>{c.ruleset.squadMin}–{c.ruleset.squadMax}</b></span>
-                <span>Overseas: <b>{c.ruleset.overseasMax}</b></span>
-                <span>RTM: <b>{c.ruleset.rtm?.enabled ? c.ruleset.rtm.mode : 'Off'}</b></span>
-              </div>
-              <ul className="cat-notes">
-                {c.disclosures.map((d, i) => <li key={i}>{d}</li>)}
-              </ul>
-              {c.ruleset.sources && c.ruleset.sources.length > 0 && (
-                <div className="cat-sources">
-                  <strong>Sources: </strong>
-                  {c.ruleset.sources.map((s) => (
-                    <a key={s.url} href={s.url} target="_blank" rel="noreferrer">{s.publisher} ({s.retrievedAt})</a>
-                  ))}
-                </div>
-              )}
-            </article>
-          ))}
-        </div>
       </div>
     </main>
   );
@@ -554,16 +615,29 @@ export function CareerAndProfileView({
   profile,
   onUpdateProfile,
   setTab,
+  onDirtyChange,
 }: {
   profile: UserProfile;
   onUpdateProfile: (next: UserProfile) => void;
   setTab: (t: NavTab) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [name, setName] = useState(profile.displayName);
   const [fav, setFav] = useState(profile.favoriteFranchiseId);
   const [sound, setSound] = useState(profile.sound);
   const [reducedMotion, setReducedMotion] = useState(profile.reducedMotion);
   const [saved, setSaved] = useState(false);
+
+  const hasUnsaved =
+    name.trim() !== profile.displayName ||
+    fav !== profile.favoriteFranchiseId ||
+    sound !== profile.sound ||
+    reducedMotion !== profile.reducedMotion;
+
+  useEffect(() => {
+    onDirtyChange?.(hasUnsaved);
+    return () => onDirtyChange?.(false);
+  }, [hasUnsaved, onDirtyChange]);
 
   const save = () => {
     const next: UserProfile = {
@@ -575,6 +649,7 @@ export function CareerAndProfileView({
     };
     saveProfile(next);
     onUpdateProfile(next);
+    onDirtyChange?.(false);
     setSaved(true);
     setTimeout(() => setSaved(false), 1800);
   };
@@ -587,19 +662,30 @@ export function CareerAndProfileView({
         <p className="kicker">Profile · Preferences · Career Log</p>
         <h1 className="title sm">Career &amp; Settings</h1>
 
-        <div className="setup-controls">
-          <label className="field">
-            <span>Manager Name</span>
-            <input value={name} onChange={(e) => setName(e.target.value)} maxLength={24} />
-          </label>
-          <label className="field">
-            <span>Favorite Franchise</span>
-            <select value={fav} onChange={(e) => setFav(e.target.value)}>
-              {IPL_FRANCHISES.map((f) => <option key={f.id} value={f.id}>{f.name} ({f.short})</option>)}
-            </select>
-          </label>
-          <label className="check-field"><input type="checkbox" checked={sound} onChange={(e) => setSound(e.target.checked)} /><span>Sound Effects Enabled</span></label>
-          <label className="check-field"><input type="checkbox" checked={reducedMotion} onChange={(e) => setReducedMotion(e.target.checked)} /><span>Reduced Motion Mode</span></label>
+        <div className="setup-panel">
+          <div className="setup-controls">
+            <label className="field">
+              <span className="field-label">Manager Name</span>
+              <input value={name} onChange={(e) => setName(e.target.value)} maxLength={24} />
+            </label>
+            <div className="field">
+              <span className="field-label">Favorite Franchise</span>
+              <BroadcastSelect
+                ariaLabel="Favorite Franchise"
+                value={fav}
+                options={IPL_FRANCHISES.map((f) => ({
+                  value: f.id,
+                  label: f.name,
+                  badge: f.short,
+                  logo: f.logo,
+                  swatch: f.color,
+                }))}
+                onChange={setFav}
+              />
+            </div>
+            <label className="check-field"><input type="checkbox" checked={sound} onChange={(e) => setSound(e.target.checked)} /><span>Sound Effects Enabled</span></label>
+            <label className="check-field"><input type="checkbox" checked={reducedMotion} onChange={(e) => setReducedMotion(e.target.checked)} /><span>Reduced Motion Mode</span></label>
+          </div>
         </div>
         <button className="cta sm-cta" onClick={save}>{saved ? 'Saved!' : 'Save Preferences'}</button>
 

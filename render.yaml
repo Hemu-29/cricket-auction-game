@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: gavel-night-cricket-auction
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm run start -w @cricket/server
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: 20

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AiDifficulty, AuctionEvent, AuctionInit } from '@cricket/engine';
-import type { ChatMessage, RoomParticipant, RoomVisibility } from './protocol';
+import type { ChatMessage, JoinRequest, RoomParticipant, RoomVisibility } from './protocol';
 
 export interface PersistedRoomRecord {
   roomId: string;
@@ -15,6 +15,7 @@ export interface PersistedRoomRecord {
   spectatorsAllowed: boolean;
   ownerClientId: string;
   participants: RoomParticipant[];
+  joinRequests?: JoinRequest[];
   chat: ChatMessage[];
   init: AuctionInit;
   events: AuctionEvent[];

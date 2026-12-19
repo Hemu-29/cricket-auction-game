@@ -180,12 +180,44 @@ export const RULESET_2018_MEGA_PARTIAL: Ruleset = {
   ],
 };
 
-export const SAMPLE_MEGA_V1_RULESET: Ruleset = {
-  ...SAMPLE_RULESET,
+export const RULESET_CLEAN_SLATE_MEGA_IPL: Ruleset = {
+  ...RULESET_2025_MEGA_IPL,
+  id: 'ipl-clean-slate-mega',
+  version: 1,
+  leagueId: 'ipl',
+  seasonId: 'ipl-clean-slate-mega',
+  year: 2025,
+  format: 'MEGA',
+  label: 'IPL Clean Slate Mega Auction',
+  verification: 'CROSS-VERIFIED',
+  rulesMode: 'CUSTOM',
+  purse: 12000,
+  overallSalaryCap: 12000,
+  retention: {
+    enabled: false,
+    maxTotal: 0,
+    maxCapped: 0,
+    maxUncapped: 0,
+    cappedDeductions: [],
+    uncappedDeduction: 0,
+  },
+  rtm: {
+    enabled: false,
+    mode: 'RAISE_AND_MATCH',
+    sharedWithRetentionCap: false,
+    maxRtm: 0,
+    decisionMs: 9000,
+    raiseMs: 9000,
+    matchMs: 9000,
+  },
   accelerated: {
     enabled: true,
     maxRecallsPerFranchise: 3,
   },
+  notes: [
+    'Clean-slate Mega Auction: all 10 IPL teams start with 0 players and full ₹120 Cr purses.',
+    'Every IPL player enters open bidding with zero pre-auction retentions or RTMs.',
+  ],
 };
 
 export const SEASON_CATALOGUE: SeasonCatalogueEntry[] = [
@@ -199,8 +231,22 @@ export const SEASON_CATALOGUE: SeasonCatalogueEntry[] = [
     defaultRetentionTarget: 4,
     replayAvailable: true,
     disclosures: [
-      'Official IPL teams, logos, 46 retained stars, and real player base prices fetched from iplt20.com.',
-      '₹120 Cr purse, max 6 combined retentions/RTMs (max 5 capped, 2 uncapped), 2025 Raise-and-Match RTM.',
+      'Official IPL teams, 46 retained stars, and full player auction pool with official base prices.',
+      '₹120 Cr purse, max 6 retentions/RTMs (up to 5 capped, 2 uncapped), featuring Raise-and-Match RTM.',
+    ],
+  },
+  {
+    id: 'ipl-clean-slate-mega',
+    title: 'IPL Clean Slate Mega Auction',
+    subtitle: 'All 10 IPL Teams · 0 Retained Players · Full ₹120 Cr Purse Each',
+    ruleset: RULESET_CLEAN_SLATE_MEGA_IPL,
+    useIplData: true,
+    defaultPlayerCount: 291,
+    defaultRetentionTarget: 0,
+    replayAvailable: true,
+    disclosures: [
+      'Clean-slate reset: every franchise begins with 0 players and a full ₹120 Cr auction purse.',
+      'No retentions or RTM cards — all 291 IPL players go straight into open auction sets.',
     ],
   },
   {
@@ -213,8 +259,8 @@ export const SEASON_CATALOGUE: SeasonCatalogueEntry[] = [
     defaultRetentionTarget: 10,
     replayAvailable: true,
     disclosures: [
-      'Uses real IPL franchises, portraits, and base prices from iplt20.com with ₹130 Cr purse baseline and ₹18 Cr overseas fee cap.',
-      'Mini-auction mode disables RTM and focuses on filling remaining squad vacancies.',
+      'All 10 IPL franchises with ₹130 Cr auction purse (₹157 Cr salary cap) and ₹18 Cr overseas player fee cap.',
+      'Mini auction rules: no RTM cards — focus on targeted squad building and filling open slots.',
     ],
   },
   {
@@ -228,19 +274,6 @@ export const SEASON_CATALOGUE: SeasonCatalogueEntry[] = [
     replayAvailable: true,
     disclosures: [
       'Classic ₹80 Cr purse and 2018 Direct-Match RTM rules applied to the IPL player pool.',
-    ],
-  },
-  {
-    id: 'sample-mega-v1',
-    title: 'Sample Sandbox (Fictional)',
-    subtitle: '₹120 Cr Purse · Fictional Franchises & Generated Players',
-    ruleset: SAMPLE_MEGA_V1_RULESET,
-    useIplData: false,
-    defaultPlayerCount: 110,
-    defaultRetentionTarget: 3,
-    replayAvailable: true,
-    disclosures: [
-      'Fictional sandbox dataset for rule testing and custom experiments.',
     ],
   },
 ];
@@ -277,11 +310,12 @@ export function buildAuctionInit(opts: {
       [rest[i], rest[j]] = [rest[j]!, rest[i]!];
     }
     const players = [...marquee, ...rest];
-    const retentions = opts.includeRetentions === false
-      ? []
-      : entry.id === 'ipl-2025-mega-rules'
-        ? IPL_2025_RETENTIONS
-        : generateSampleRetentions(players, franchises, ruleset, opts.seed, entry.defaultRetentionTarget);
+    const retentions =
+      opts.includeRetentions === false || !ruleset.retention?.enabled || entry.defaultRetentionTarget <= 0
+        ? []
+        : entry.id === 'ipl-2025-mega-rules'
+          ? IPL_2025_RETENTIONS
+          : generateSampleRetentions(players, franchises, ruleset, opts.seed, entry.defaultRetentionTarget);
     return { ruleset, franchises, players, retentions, seed: opts.seed };
   }
 

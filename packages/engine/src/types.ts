@@ -188,10 +188,12 @@ export type RejectReason =
   | 'INVALID_INCREMENT' | 'INSUFFICIENT_PURSE' | 'SQUAD_FULL' | 'OVERSEAS_FULL'
   | 'DEADLINE_PASSED' | 'STALE_VERSION'
   | 'PAUSED' | 'NOT_RTM_PHASE' | 'NOT_ELIGIBLE_RTM' | 'INVALID_RAISE'
-  | 'WITHDRAWN' | 'NOT_AUTHORIZED' | 'INVALID_RECALL' | 'CANNOT_RECALL_DUP';
+  | 'WITHDRAWN' | 'NOT_AUTHORIZED' | 'INVALID_RECALL' | 'CANNOT_RECALL_DUP'
+  | 'PASSED';
 
 export type AuctionEventType =
   | 'AUCTION_STARTED' | 'LOT_OPENED' | 'BID_ACCEPTED' | 'BID_REJECTED' | 'TIMER_EXTENDED'
+  | 'LOT_PASSED'
   | 'PLAYER_SOLD' | 'PLAYER_UNSOLD' | 'PLAYER_WITHDRAWN'
   | 'RTM_OPENED' | 'RTM_EXERCISED' | 'RTM_PASSED' | 'RTM_RAISED' | 'RTM_MATCHED' | 'RTM_DECLINED'
   | 'ACCELERATED_PREP_OPENED' | 'PLAYER_RECALLED' | 'ACCELERATED_STARTED'
@@ -213,6 +215,7 @@ export interface LiveLot {
   bid: Lakh | null;
   leader: string | null;
   deadline: number;
+  passedIds?: string[];
 }
 
 export interface RtmState {

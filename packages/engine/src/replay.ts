@@ -100,6 +100,7 @@ export function buildReplayTimeline(auction: Auction): ReplayStep[] {
       case 'AUCTION_STARTED': summary = `Auction started (${e.payload.ruleset})`; break;
       case 'LOT_OPENED': summary = `Lot #${lotIndex}: ${pname} opened at ${e.payload.basePrice} L`; break;
       case 'BID_ACCEPTED': summary = `${fname} bid ${amount} L for ${pname}`; break;
+      case 'LOT_PASSED': summary = `${fname} passed on ${pname}`; break;
       case 'BID_REJECTED': summary = `Rejected bid from ${fname} (${e.payload.reason})`; break;
       case 'TIMER_EXTENDED': summary = `Timer extended`; break;
       case 'RTM_OPENED': summary = `RTM window opened for ${pname} (${auction.franchise(String(e.payload.formerFranchiseId))?.short})`; break;

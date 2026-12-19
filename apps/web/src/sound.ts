@@ -6,12 +6,22 @@ let voiceEnabled = true;
 
 type SpeechKind = 'lot' | 'bid' | 'going' | 'rtm' | 'sold';
 let currentKind: SpeechKind | null = null;
+let outcomePending = false;
+let outcomeStartedAt = 0;
+let introPending = false;
+let introStartedAt = 0;
+
+export function isVoiceActive(): boolean {
+  return enabled && voiceEnabled && typeof window !== 'undefined' && 'speechSynthesis' in window;
+}
 
 export function setSound(on: boolean) {
   enabled = on;
   if (!on && typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
     currentKind = null;
+    outcomePending = false;
+    introPending = false;
   }
 }
 
@@ -20,6 +30,8 @@ export function setVoice(on: boolean) {
   if (!on && typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
     currentKind = null;
+    outcomePending = false;
+    introPending = false;
   }
 }
 
@@ -136,6 +148,32 @@ export function isSpeechBusy(): boolean {
   return window.speechSynthesis.speaking || window.speechSynthesis.pending;
 }
 
+export function isOutcomeSpeaking(): boolean {
+  if (!enabled || !voiceEnabled || !outcomePending) return false;
+  if (Date.now() - outcomeStartedAt > 10000) {
+    outcomePending = false;
+    return false;
+  }
+  if (!isSpeechBusy() && Date.now() - outcomeStartedAt > 1200) {
+    outcomePending = false;
+    return false;
+  }
+  return true;
+}
+
+export function isIntroSpeaking(): boolean {
+  if (!enabled || !voiceEnabled || !introPending) return false;
+  if (Date.now() - introStartedAt > 8000) {
+    introPending = false;
+    return false;
+  }
+  if (!isSpeechBusy() && Date.now() - introStartedAt > 1000) {
+    introPending = false;
+    return false;
+  }
+  return true;
+}
+
 export function speak(
   text: string,
   kind: SpeechKind,
@@ -147,6 +185,16 @@ export function speak(
     const synth = window.speechSynthesis;
     if (opts.interrupt) {
       synth.cancel();
+      if (kind !== 'sold') outcomePending = false;
+      if (kind !== 'lot') introPending = false;
+    }
+    if (kind === 'sold') {
+      outcomePending = true;
+      outcomeStartedAt = Date.now();
+    }
+    if (kind === 'lot') {
+      introPending = true;
+      introStartedAt = Date.now();
     }
     const u = new SpeechSynthesisUtterance(text);
     const v = pickVoice();
@@ -155,18 +203,26 @@ export function speak(
     u.pitch = opts.pitch ?? 1.0;
     u.volume = 0.95;
     u.onstart = () => { currentKind = kind; };
-    u.onend = () => { if (currentKind === kind) currentKind = null; };
-    u.onerror = () => { if (currentKind === kind) currentKind = null; };
+    u.onend = () => {
+      if (currentKind === kind) currentKind = null;
+      if (kind === 'sold') outcomePending = false;
+      if (kind === 'lot') introPending = false;
+    };
+    u.onerror = () => {
+      if (currentKind === kind) currentKind = null;
+      if (kind === 'sold') outcomePending = false;
+      if (kind === 'lot') introPending = false;
+    };
     synth.speak(u);
   } catch {
-    // ignore unsupported environments
+    if (kind === 'sold') outcomePending = false;
+    if (kind === 'lot') introPending = false;
   }
 }
 
 export const announcer = {
   lotOpened(name: string, roleLabel: string, basePrice: Lakh, overseas: boolean) {
     const origin = overseas ? 'overseas ' : '';
-    // Never cut off a finishing "Sold!" or "Going once" announcement from the previous lot
     const holdSold = isSpeechBusy() && (currentKind === 'sold' || currentKind === 'going' || currentKind === 'rtm');
     speak(`${name}, ${origin}${roleLabel}. Base price ${speakLakh(basePrice)}.`, 'lot', {
       rate: 0.96,
@@ -174,7 +230,6 @@ export const announcer = {
     });
   },
   bidAccepted(teamName: string, amount: Lakh) {
-    // Interrupt older bid/lot callouts so bids stay current, but never cut off "Going once" if it's finishing
     const keepGoing = isSpeechBusy() && currentKind === 'going';
     speak(`${speakLakh(amount)} with ${teamName}.`, 'bid', {
       rate: 1.0,
@@ -182,7 +237,6 @@ export const announcer = {
     });
   },
   goingOnce(amount: Lakh | null, teamName?: string) {
-    // Only speak "Going once" if the auctioneer isn't already mid-sentence
     if (isSpeechBusy()) return;
     if (amount !== null && teamName) {
       speak(`Going once at ${speakLakh(amount)} to ${teamName}.`, 'going', {
@@ -213,28 +267,28 @@ export const announcer = {
   rtmMatched(teamName: string, playerName: string, amount: Lakh) {
     speak(`Right to Match matched! ${playerName} goes to ${teamName} for ${speakLakh(amount)}.`, 'sold', {
       rate: 0.96,
-      interrupt: false,
+      interrupt: true,
     });
   },
   sold(playerName: string, teamName: string, amount: Lakh) {
-    // Always let "Going once/twice" finish cleanly, then play the full Sold announcement
-    const keepGoing = isSpeechBusy() && (currentKind === 'going' || currentKind === 'bid');
+    // Play Sold immediately in sync with the Sold screen & gavel strike
     speak(`Sold! ${playerName} to ${teamName} for ${speakLakh(amount)}.`, 'sold', {
       rate: 0.95,
-      interrupt: !keepGoing,
+      interrupt: true,
     });
   },
   unsold(playerName: string) {
-    const keepGoing = isSpeechBusy() && currentKind === 'going';
     speak(`Unsold! ${playerName}.`, 'sold', {
       rate: 0.95,
-      interrupt: !keepGoing,
+      interrupt: true,
     });
   },
   stop() {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
       currentKind = null;
+      outcomePending = false;
+      introPending = false;
     }
   },
 };

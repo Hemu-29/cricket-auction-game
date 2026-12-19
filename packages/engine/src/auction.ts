@@ -151,6 +151,7 @@ export class Auction {
     if (now >= live.deadline) return 'DEADLINE_PASSED';
     const f = this.franchise(franchiseId);
     if (!f) return 'UNKNOWN_FRANCHISE';
+    if (live.passedIds?.includes(franchiseId)) return 'PASSED';
     if (live.leader === franchiseId) return 'ALREADY_LEADING';
     const min = this.minimumBid()!;
     if (!Number.isSafeInteger(amount) || amount < min) return 'BELOW_MINIMUM';
@@ -190,6 +191,32 @@ export class Auction {
     this.processedBids.set(cmd.commandId, result);
     if (!result.ok) this.emit('BID_REJECTED', cmd.now, { franchiseId: cmd.franchiseId, amount: cmd.amount, reason: result.reason });
     return result;
+  }
+
+  /** Mark a franchise as passed for the current live lot (they cannot bid again on this player). */
+  passLot(cmd: { franchiseId: string; commandId: string; now: number }): ActionResult {
+    const seen = this.processedActions.get(cmd.commandId);
+    if (seen) return seen.ok ? { ...seen, duplicate: true } : seen;
+
+    const res = this.execPassLot(cmd);
+    this.processedActions.set(cmd.commandId, res);
+    return res;
+  }
+
+  private execPassLot(cmd: { franchiseId: string; commandId: string; now: number }): ActionResult {
+    if (this.phase === 'PAUSED') return { ok: false, reason: 'PAUSED' };
+    const live = this.live;
+    if (this.phase !== 'LIVE' || !live) return { ok: false, reason: 'NOT_LIVE' };
+    if (cmd.now >= live.deadline) return { ok: false, reason: 'DEADLINE_PASSED' };
+    if (!this.franchise(cmd.franchiseId)) return { ok: false, reason: 'UNKNOWN_FRANCHISE' };
+    if (live.leader === cmd.franchiseId) return { ok: false, reason: 'ALREADY_LEADING' };
+
+    const passed = live.passedIds ?? [];
+    if (!passed.includes(cmd.franchiseId)) {
+      live.passedIds = [...passed, cmd.franchiseId];
+    }
+    const ev = this.emit('LOT_PASSED', cmd.now, { playerId: live.playerId, franchiseId: cmd.franchiseId });
+    return { ok: true, sequence: ev.sequence };
   }
 
   /** Pause the auction safely, preserving remaining timer durations. */
@@ -509,7 +536,7 @@ export class Auction {
       if (this.withdrawnIds.has(id)) continue;
       const p = this.player(id);
       this.phase = 'LIVE';
-      this.live = { playerId: id, basePrice: p.basePrice, bid: null, leader: null, deadline: now + this.ruleset.timer.openMs };
+      this.live = { playerId: id, basePrice: p.basePrice, bid: null, leader: null, deadline: now + this.ruleset.timer.openMs, passedIds: [] };
       this.emit('LOT_OPENED', now, {
         playerId: id,
         basePrice: p.basePrice,
@@ -666,7 +693,7 @@ export class Auction {
       phase: this.phase,
       index: this.index,
       order: [...this.order],
-      live: this.live ? { ...this.live } : null,
+      live: this.live ? { ...this.live, passedIds: [...(this.live.passedIds ?? [])] } : null,
       rtm: this.rtm ? { ...this.rtm } : null,
       nextLotAt: this.nextLotAt,
       pausedFromPhase: this.pausedFromPhase,

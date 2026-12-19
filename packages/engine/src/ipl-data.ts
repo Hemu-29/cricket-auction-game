@@ -85,7 +85,7 @@ export const IPL_FRANCHISES: FranchiseSetup[] = [
   },
   {
     "id": "srh",
-    "name": "Sunrisers Hyderabad",
+    "name": "Sun Risers Hyderabad",
     "short": "SRH",
     "color": "#f26522",
     "accent": "#1c1c1c",

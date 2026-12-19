@@ -7,6 +7,7 @@ import {
   type AuctionEvent,
 } from '@cricket/engine';
 import { Backdrop } from '../Backdrop';
+import { BroadcastSelect } from './FormControls';
 import { Portrait, roleLabel } from '../Portrait';
 
 export interface ReplaySource {
@@ -115,7 +116,6 @@ export function ReplayViewer({ source, onClose }: { source: ReplaySource; onClos
         <div className="strip-l">
           <strong className="brand">Replay Viewer</strong>
           <span className="badge sm">{source.title}</span>
-          <span className="badge sm">Seed {source.init.seed}</span>
         </div>
         <div className="strip-c">Event {seq} / {maxSeq} · Phase: {currentAuction.phase}</div>
         <div className="strip-r">
@@ -159,29 +159,33 @@ export function ReplayViewer({ source, onClose }: { source: ReplaySource; onClos
             <button className="ghost" onClick={() => { setPlaying(false); setSeq((s) => Math.max(1, s - 1)); }}>Prev</button>
             <button className="cta sm-cta" onClick={() => setPlaying((p) => !p)}>{playing ? 'Pause' : 'Play'}</button>
             <button className="ghost" onClick={() => { setPlaying(false); setSeq((s) => Math.min(maxSeq, s + 1)); }}>Next</button>
-            <select
-              aria-label="Playback speed"
-              className="select-input"
-              value={speed}
-              onChange={(e) => setSpeed(Number(e.target.value) as 1 | 2 | 4)}
-            >
-              <option value={1}>1x</option>
-              <option value={2}>2x</option>
-              <option value={4}>4x</option>
-            </select>
-            <select
-              aria-label="Jump to lot"
-              className="select-input"
+            <BroadcastSelect
+              ariaLabel="Playback speed"
+              compact
+              value={String(speed)}
+              options={[
+                { value: '1', label: '1x Speed' },
+                { value: '2', label: '2x Speed' },
+                { value: '4', label: '4x Speed' },
+              ]}
+              onChange={(v) => setSpeed(Number(v) as 1 | 2 | 4)}
+            />
+            <BroadcastSelect
+              ariaLabel="Jump to lot"
+              compact
               value=""
-              onChange={(e) => { if (e.target.value) { setPlaying(false); setSeq(Number(e.target.value)); } }}
-            >
-              <option value="">Jump to lot…</option>
-              {lotMarkers.map((m) => (
-                <option key={m.sequence} value={m.sequence}>
-                  Lot #{m.lotIndex}: {m.playerId ? fullAuction.player(m.playerId).name : ''}
-                </option>
-              ))}
-            </select>
+              placeholder="Jump to lot…"
+              options={lotMarkers.map((m) => ({
+                value: String(m.sequence),
+                label: `Lot #${m.lotIndex}: ${m.playerId ? fullAuction.player(m.playerId).name : ''}`,
+              }))}
+              onChange={(v) => {
+                if (v) {
+                  setPlaying(false);
+                  setSeq(Number(v));
+                }
+              }}
+            />
             <input
               type="range"
               aria-label="Replay timeline"

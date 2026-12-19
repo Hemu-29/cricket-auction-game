@@ -14,6 +14,7 @@ import {
 } from '@cricket/engine';
 import type {
   ChatMessage,
+  JoinRequest,
   PublicRoomSummary,
   RoomConfigPayload,
   RoomParticipant,
@@ -62,7 +63,7 @@ export class ManagedRoom {
   readonly title: string;
   readonly visibility: RoomVisibility;
   readonly seasonId: string;
-  readonly aiFill: boolean;
+  aiFill: boolean;
   readonly aiDifficulty: AiDifficulty;
   readonly spectatorsAllowed: boolean;
   readonly createdAt: number;
@@ -70,15 +71,21 @@ export class ManagedRoom {
   readonly auction: Auction;
   ownerClientId: string;
   participants: RoomParticipant[] = [];
+  joinRequests: JoinRequest[] = [];
   chat: ChatMessage[] = [];
   private kickedClients = new Set<string>();
   private cmdCounter = 0;
   private socketByClient = new Map<string, string>();
   private clientBySocket = new Map<string, string>();
+  private pendingSocketByClient = new Map<string, string>();
+  private pendingClientBySocket = new Map<string, string>();
+  private everConnected = false;
+  readonly fromStorage: boolean;
   nextAiAt = 0;
   lastAiSeq = -1;
 
-  constructor(rec: PersistedRoomRecord) {
+  constructor(rec: PersistedRoomRecord, fromStorage = false) {
+    this.fromStorage = fromStorage;
     this.roomId = rec.roomId;
     this.code = rec.code;
     this.inviteToken = rec.inviteToken;
@@ -90,6 +97,7 @@ export class ManagedRoom {
     this.spectatorsAllowed = rec.spectatorsAllowed;
     this.ownerClientId = rec.ownerClientId;
     this.participants = rec.participants.map((p) => ({ ...p, connected: false }));
+    this.joinRequests = (rec.joinRequests ?? []).map((r) => ({ ...r }));
     this.chat = [...rec.chat];
     this.createdAt = rec.createdAt;
     this.init = rec.init;
@@ -111,6 +119,9 @@ export class ManagedRoom {
           this.auction.bid({ franchiseId: fid, amount: amt, commandId: `rehydrate-${ev.sequence}`, now: ev.at });
           break;
         }
+        case 'LOT_PASSED':
+          this.auction.passLot({ franchiseId: String(ev.payload.franchiseId), commandId: `rehydrate-${ev.sequence}`, now: ev.at });
+          break;
         case 'PLAYER_WITHDRAWN':
           this.auction.withdrawPlayer(String(ev.payload.playerId), ev.at);
           break;
@@ -178,6 +189,7 @@ export class ManagedRoom {
       spectatorsAllowed: this.spectatorsAllowed,
       ownerClientId: this.ownerClientId,
       participants: this.participants,
+      joinRequests: this.joinRequests,
       chat: this.chat.slice(-80),
       init: this.init,
       events: this.auction.events,
@@ -190,11 +202,21 @@ export class ManagedRoom {
     this.kickedClients.add(clientId);
     const p = this.participants.find((x) => x.clientId === clientId);
     if (p) {
+      if (p.franchiseId) {
+        const fr = this.auction.franchise(p.franchiseId);
+        if (fr) fr.human = false;
+      }
       p.franchiseId = null;
       p.connected = false;
       p.ready = false;
     }
     this.participants = this.participants.filter((x) => x.clientId !== clientId);
+    this.joinRequests = this.joinRequests.filter((r) => r.clientId !== clientId);
+    const pendingSock = this.pendingSocketByClient.get(clientId);
+    if (pendingSock) {
+      this.pendingSocketByClient.delete(clientId);
+      this.pendingClientBySocket.delete(pendingSock);
+    }
   }
 
   participant(clientId: string): RoomParticipant | undefined {
@@ -202,11 +224,33 @@ export class ManagedRoom {
   }
 
   bindSocket(socketId: string, clientId: string): void {
+    this.everConnected = true;
     this.socketByClient.set(clientId, socketId);
     this.clientBySocket.set(socketId, clientId);
   }
 
+  bindPendingSocket(socketId: string, clientId: string): void {
+    this.pendingSocketByClient.set(clientId, socketId);
+    this.pendingClientBySocket.set(socketId, clientId);
+  }
+
+  takePendingSocket(clientId: string): string | undefined {
+    const sock = this.pendingSocketByClient.get(clientId);
+    if (sock) {
+      this.pendingSocketByClient.delete(clientId);
+      this.pendingClientBySocket.delete(sock);
+    }
+    return sock;
+  }
+
   unbindSocket(socketId: string): string | null {
+    const pendingClient = this.pendingClientBySocket.get(socketId);
+    if (pendingClient) {
+      this.pendingClientBySocket.delete(socketId);
+      if (this.pendingSocketByClient.get(pendingClient) === socketId) {
+        this.pendingSocketByClient.delete(pendingClient);
+      }
+    }
     const clientId = this.clientBySocket.get(socketId) ?? null;
     if (clientId) {
       this.clientBySocket.delete(socketId);
@@ -221,6 +265,20 @@ export class ManagedRoom {
 
   socketFor(clientId: string): string | undefined {
     return this.socketByClient.get(clientId);
+  }
+
+  hasAnySocket(): boolean {
+    return this.socketByClient.size > 0;
+  }
+
+  onlineCount(): number {
+    return this.participants.filter((p) => p.connected).length;
+  }
+
+  isLive(now = Date.now()): boolean {
+    if (this.auction.phase === 'COMPLETE') return false;
+    if (this.onlineCount() > 0) return true;
+    return !this.fromStorage && !this.everConnected && (now - this.createdAt <= 10_000);
   }
 
   humanFranchiseIds(): Set<string> {
@@ -249,6 +307,7 @@ export class ManagedRoom {
       spectatorsAllowed: this.spectatorsAllowed,
       ownerClientId: this.ownerClientId,
       participants: this.participants.map((p) => ({ ...p })),
+      joinRequests: isOwner ? this.joinRequests.map((r) => ({ ...r })) : [],
       chat: this.chat.slice(-50),
       auction: this.auction.snapshot(),
       events: this.auction.events.slice(-150),
@@ -259,11 +318,13 @@ export class ManagedRoom {
   publicSummary(): PublicRoomSummary {
     const entry = findCatalogueEntry(this.seasonId);
     const occupied = new Set(this.participants.map((p) => p.franchiseId).filter(Boolean)).size;
-    const spectatorsCount = this.participants.filter((p) => p.role === 'SPECTATOR').length;
+    const onlineCount = this.onlineCount();
+    const spectatorsCount = this.participants.filter((p) => p.role === 'SPECTATOR' || (p.role === 'OWNER' && !p.franchiseId)).length;
     return {
       roomId: this.roomId,
       code: this.code,
       title: this.title,
+      visibility: this.visibility,
       seasonId: this.seasonId,
       seasonTitle: entry.title,
       format: this.auction.ruleset.format ?? 'MEGA',
@@ -272,6 +333,7 @@ export class ManagedRoom {
       status: this.auction.phase,
       occupiedSeats: occupied,
       totalSeats: this.auction.franchises.length,
+      onlineCount,
       spectatorsCount,
       spectatorsAllowed: this.spectatorsAllowed,
       aiFill: this.aiFill,
@@ -290,7 +352,7 @@ export class RoomManager {
 
   constructor(private store: RoomStore, private io: RoomBroadcaster) {
     for (const rec of this.store.loadAll()) {
-      const room = new ManagedRoom(rec);
+      const room = new ManagedRoom(rec, true);
       this.rooms.set(room.roomId, room);
       this.byCode.set(room.code, room);
     }
@@ -318,8 +380,13 @@ export class RoomManager {
 
   listPublicRooms(): PublicRoomSummary[] {
     return [...this.rooms.values()]
-      .filter((r) => r.visibility === 'PUBLIC' && r.auction.phase !== 'COMPLETE')
+      .filter((r) => r.isLive())
+      .sort((a, b) => b.createdAt - a.createdAt)
       .map((r) => r.publicSummary());
+  }
+
+  notifyDirectory(): void {
+    this.io.emitToRoom('lobby:browser', 'rooms:updated', this.listPublicRooms());
   }
 
   getRoom(roomIdOrCode: string): ManagedRoom | undefined {
@@ -332,12 +399,13 @@ export class RoomManager {
     }
     const entry = findCatalogueEntry(cfg.seasonId);
     const seed = cfg.seed ?? Math.floor(Math.random() * 1e9);
+    const ownerFranchise = cfg.ownerAsSpectator ? null : (cfg.preferredFranchiseId || null);
     const init = buildAuctionInit({
       seasonId: entry.id,
       seed,
       includeRetentions: cfg.includeRetentions,
       customOverrides: cfg.customOverrides,
-      humanFranchiseIds: cfg.preferredFranchiseId ? [cfg.preferredFranchiseId] : [],
+      humanFranchiseIds: ownerFranchise ? [ownerFranchise] : [],
     });
 
     let code = makeCode(6);
@@ -345,7 +413,13 @@ export class RoomManager {
 
     const roomId = crypto.randomUUID();
     const inviteToken = crypto.randomBytes(16).toString('hex');
-    const defaultFranchise = cfg.preferredFranchiseId ?? init.franchises[0]!.id;
+    const resolvedFranchise = cfg.ownerAsSpectator
+      ? null
+      : (ownerFranchise && init.franchises.some((f) => f.id === ownerFranchise) ? ownerFranchise : init.franchises[0]!.id);
+    if (resolvedFranchise) {
+      const fObj = init.franchises.find((f) => f.id === resolvedFranchise);
+      if (fObj) fObj.human = true;
+    }
     const rec: PersistedRoomRecord = {
       roomId,
       code,
@@ -361,11 +435,12 @@ export class RoomManager {
         clientId: cfg.clientId,
         displayName: sanitizeText(cfg.displayName) || 'Host',
         role: 'OWNER',
-        franchiseId: defaultFranchise,
+        franchiseId: resolvedFranchise,
         ready: false,
         connected: true,
         muted: false,
       }],
+      joinRequests: [],
       chat: [],
       init,
       events: [],
@@ -377,7 +452,50 @@ export class RoomManager {
     this.byCode.set(room.code, room);
     this.markDirty();
     this.flushPersistence();
+    this.notifyDirectory();
     return { room, ownerToken: inviteToken };
+  }
+
+  private admitMember(room: ManagedRoom, opts: {
+    clientId: string;
+    displayName: string;
+    asSpectator?: boolean;
+    connected: boolean;
+  }): { ok: true; member: RoomParticipant } | { ok: false; error: string } {
+    const existing = room.participant(opts.clientId);
+    if (existing) {
+      existing.connected = opts.connected;
+      if (opts.displayName) existing.displayName = sanitizeText(opts.displayName) || existing.displayName;
+      return { ok: true, member: existing };
+    }
+
+    const role = opts.asSpectator ? 'SPECTATOR' : 'PLAYER';
+    if (role === 'SPECTATOR' && !room.spectatorsAllowed) {
+      return { ok: false, error: 'SPECTATORS_DISABLED' };
+    }
+    const member: RoomParticipant = {
+      clientId: opts.clientId,
+      displayName: sanitizeText(opts.displayName) || 'Manager',
+      role,
+      franchiseId: null,
+      ready: false,
+      connected: opts.connected,
+      muted: false,
+    };
+    if (role === 'PLAYER' && room.auction.phase === 'LOBBY') {
+      const taken = room.humanFranchiseIds();
+      const open = room.auction.franchises.find((f) => !taken.has(f.id));
+      if (open) {
+        member.franchiseId = open.id;
+        open.human = true;
+      } else if (room.spectatorsAllowed) {
+        member.role = 'SPECTATOR';
+      } else {
+        return { ok: false, error: 'ROOM_FULL' };
+      }
+    }
+    room.participants.push(member);
+    return { ok: true, member };
   }
 
   joinRoom(params: {
@@ -387,53 +505,48 @@ export class RoomManager {
     displayName: string;
     asSpectator?: boolean;
     socketId: string;
-  }): { ok: true; room: ManagedRoom; snapshot: RoomSnapshotEnvelope } | { ok: false; error: string } {
+  }): { ok: true; room: ManagedRoom; snapshot: RoomSnapshotEnvelope } | { ok: false; error: string; pending?: boolean; roomId?: string; roomTitle?: string; code?: string } {
     if (!this.limiter.allow(`join:${params.clientId}`, 30, 60_000)) {
       return { ok: false, error: 'RATE_LIMITED' };
     }
     const room = this.getRoom(params.roomIdOrCode);
     if (!room) return { ok: false, error: 'ROOM_NOT_FOUND' };
     if (room.isKicked(params.clientId)) return { ok: false, error: 'BANNED_FROM_ROOM' };
-    if (room.visibility === 'PRIVATE' && params.inviteToken !== room.inviteToken && !room.participant(params.clientId)) {
-      // Allow joining private rooms by exact room code when inviteToken matches OR if room has no token check?
-      // Spec §11: "Use unpredictable invite tokens; room codes alone do not grant owner privileges."
-      // Joining via room code as a player is allowed (spec §1: "Join through short room code or invitation URL").
-      // inviteToken grants direct invite URL join; room code never grants owner privileges!
-    }
 
-    let member = room.participant(params.clientId);
-    if (!member) {
-      const role = params.asSpectator ? 'SPECTATOR' : 'PLAYER';
-      if (role === 'SPECTATOR' && !room.spectatorsAllowed) {
+    const isExisting = Boolean(room.participant(params.clientId));
+    const hasValidInvite = Boolean(params.inviteToken && params.inviteToken === room.inviteToken);
+
+    // Private room joins without the secret invite link require host approval
+    if (room.visibility === 'PRIVATE' && !isExisting && !hasValidInvite) {
+      if (params.asSpectator && !room.spectatorsAllowed) {
         return { ok: false, error: 'SPECTATORS_DISABLED' };
       }
-      member = {
-        clientId: params.clientId,
-        displayName: sanitizeText(params.displayName) || 'Manager',
-        role,
-        franchiseId: null,
-        ready: false,
-        connected: true,
-        muted: false,
-      };
-      // Auto-assign first open franchise if joining as player in lobby and none selected yet
-      if (role === 'PLAYER' && room.auction.phase === 'LOBBY') {
-        const taken = room.humanFranchiseIds();
-        const open = room.auction.franchises.find((f) => !taken.has(f.id));
-        if (open) {
-          member.franchiseId = open.id;
-          open.human = true;
-        } else if (room.spectatorsAllowed) {
-          member.role = 'SPECTATOR';
-        } else {
-          return { ok: false, error: 'ROOM_FULL' };
-        }
+      const cleanName = sanitizeText(params.displayName) || 'Manager';
+      const existingReq = room.joinRequests.find((r) => r.clientId === params.clientId);
+      if (existingReq) {
+        existingReq.displayName = cleanName;
+        existingReq.asSpectator = Boolean(params.asSpectator);
+      } else {
+        room.joinRequests.push({
+          clientId: params.clientId,
+          displayName: cleanName,
+          asSpectator: Boolean(params.asSpectator),
+          requestedAt: Date.now(),
+        });
       }
-      room.participants.push(member);
-    } else {
-      member.connected = true;
-      if (params.displayName) member.displayName = sanitizeText(params.displayName) || member.displayName;
+      room.bindPendingSocket(params.socketId, params.clientId);
+      this.markDirty();
+      this.broadcastSnapshot(room);
+      return { ok: false, pending: true, roomId: room.roomId, roomTitle: room.title, code: room.code, error: 'APPROVAL_REQUIRED' };
     }
+
+    const admitted = this.admitMember(room, {
+      clientId: params.clientId,
+      displayName: params.displayName,
+      asSpectator: params.asSpectator,
+      connected: true,
+    });
+    if (!admitted.ok) return admitted;
 
     room.bindSocket(params.socketId, params.clientId);
     this.markDirty();
@@ -443,11 +556,69 @@ export class RoomManager {
       participants: room.participants,
       serverTimestamp: Date.now(),
     });
+    this.notifyDirectory();
 
     return { ok: true, room, snapshot: room.snapshotEnvelope(params.clientId) };
   }
 
-  selectFranchise(roomId: string, clientId: string, franchiseId: string, targetClientId?: string): { ok: boolean; error?: string } {
+  respondJoinRequest(roomId: string, ownerClientId: string, targetClientId: string, approve: boolean): {
+    ok: boolean;
+    error?: string;
+    room?: ManagedRoom;
+    approvedSocketId?: string;
+    snapshot?: RoomSnapshotEnvelope;
+  } {
+    const room = this.rooms.get(roomId);
+    if (!room) return { ok: false, error: 'ROOM_NOT_FOUND' };
+    if (room.ownerClientId !== ownerClientId) return { ok: false, error: 'OWNER_ONLY' };
+
+    const reqIdx = room.joinRequests.findIndex((r) => r.clientId === targetClientId);
+    if (reqIdx < 0) return { ok: false, error: 'REQUEST_NOT_FOUND' };
+    const [req] = room.joinRequests.splice(reqIdx, 1);
+    const pendingSock = room.takePendingSocket(targetClientId);
+
+    if (!approve || !req) {
+      if (pendingSock) {
+        this.io.emitToClient(pendingSock, 'room:join-declined', { roomId: room.roomId, roomTitle: room.title });
+      }
+      this.broadcastSnapshot(room);
+      this.markDirty();
+      return { ok: true };
+    }
+
+    const admitted = this.admitMember(room, {
+      clientId: req.clientId,
+      displayName: req.displayName,
+      asSpectator: req.asSpectator,
+      connected: Boolean(pendingSock),
+    });
+    if (!admitted.ok) {
+      if (pendingSock) {
+        this.io.emitToClient(pendingSock, 'room:join-declined', {
+          roomId: room.roomId,
+          roomTitle: room.title,
+          reason: admitted.error,
+        });
+      }
+      this.broadcastSnapshot(room);
+      this.markDirty();
+      return { ok: false, error: admitted.error };
+    }
+
+    if (pendingSock) {
+      room.bindSocket(pendingSock, req.clientId);
+    }
+    this.markDirty();
+    this.broadcastSnapshot(room);
+    return {
+      ok: true,
+      room,
+      approvedSocketId: pendingSock,
+      snapshot: room.snapshotEnvelope(req.clientId),
+    };
+  }
+
+  selectFranchise(roomId: string, clientId: string, franchiseId: string | null, targetClientId?: string): { ok: boolean; error?: string } {
     const room = this.rooms.get(roomId);
     if (!room) return { ok: false, error: 'ROOM_NOT_FOUND' };
     if (room.auction.phase !== 'LOBBY') return { ok: false, error: 'AUCTION_LOCKED' };
@@ -458,7 +629,24 @@ export class RoomManager {
     const subject = targetClientId && actor.role === 'OWNER'
       ? room.participant(targetClientId)
       : actor;
-    if (!subject || subject.role === 'SPECTATOR') return { ok: false, error: 'NOT_ALLOWED' };
+    if (!subject) return { ok: false, error: 'NOT_ALLOWED' };
+
+    // Switch to Spectate (no franchise)
+    if (!franchiseId || franchiseId === '__SPECTATE__') {
+      if (subject.role !== 'OWNER' && !room.spectatorsAllowed) {
+        return { ok: false, error: 'SPECTATORS_DISABLED' };
+      }
+      if (subject.franchiseId) {
+        const prev = room.auction.franchise(subject.franchiseId);
+        if (prev) prev.human = false;
+      }
+      subject.franchiseId = null;
+      subject.ready = false;
+      if (subject.role !== 'OWNER') subject.role = 'SPECTATOR';
+      this.markDirty();
+      this.broadcastSnapshot(room);
+      return { ok: true };
+    }
 
     const takenBy = room.participants.find((p) => p.franchiseId === franchiseId && p.clientId !== subject.clientId);
     if (takenBy) return { ok: false, error: 'FRANCHISE_TAKEN' };
@@ -471,6 +659,7 @@ export class RoomManager {
       if (prev) prev.human = false;
     }
     subject.franchiseId = franchiseId;
+    if (subject.role !== 'OWNER') subject.role = 'PLAYER';
     fr.human = true;
     this.markDirty();
 
@@ -482,7 +671,7 @@ export class RoomManager {
     const room = this.rooms.get(roomId);
     if (!room) return { ok: false, error: 'ROOM_NOT_FOUND' };
     const member = room.participant(clientId);
-    if (!member || member.role === 'SPECTATOR') return { ok: false, error: 'NOT_ALLOWED' };
+    if (!member || member.role === 'SPECTATOR' || !member.franchiseId) return { ok: false, error: 'NOT_ALLOWED' };
     member.ready = ready;
     this.markDirty();
     this.io.emitToRoom(room.roomId, 'room:participant-joined', {
@@ -493,17 +682,67 @@ export class RoomManager {
     return { ok: true };
   }
 
-  startAuction(roomId: string, clientId: string): { ok: boolean; error?: string } {
+  startAuction(roomId: string, clientId: string, opts?: { aiFill?: boolean }): { ok: boolean; error?: string } {
     const room = this.rooms.get(roomId);
     if (!room) return { ok: false, error: 'ROOM_NOT_FOUND' };
     if (room.ownerClientId !== clientId) return { ok: false, error: 'OWNER_ONLY' };
     if (room.auction.phase !== 'LOBBY') return { ok: false, error: 'ALREADY_STARTED' };
 
+    if (typeof opts?.aiFill === 'boolean') {
+      room.aiFill = opts.aiFill;
+    }
+    if (!room.aiFill && room.humanFranchiseIds().size < 2) {
+      return { ok: false, error: 'NEED_TWO_TEAMS_WITHOUT_AI' };
+    }
+
     const before = room.auction.sequence;
     room.auction.start(Date.now());
     this.emitNewEvents(room, before);
     this.broadcastSnapshot(room);
+    this.notifyDirectory();
     this.markDirty();
+    return { ok: true };
+  }
+
+  leaveRoom(roomId: string, clientId: string): { ok: boolean } {
+    const room = this.rooms.get(roomId);
+    if (!room) return { ok: false };
+
+    const pendingIdx = room.joinRequests.findIndex((r) => r.clientId === clientId);
+    if (pendingIdx >= 0) {
+      room.joinRequests.splice(pendingIdx, 1);
+      room.takePendingSocket(clientId);
+      this.broadcastSnapshot(room);
+      this.markDirty();
+    }
+
+    const member = room.participant(clientId);
+    if (!member) return { ok: true };
+
+    if (room.auction.phase === 'LOBBY') {
+      if (member.role === 'OWNER') {
+        this.io.emitToRoom(room.roomId, 'room:closed', { roomId: room.roomId, reason: 'The host closed the room.' });
+        this.rooms.delete(room.roomId);
+        this.byCode.delete(room.code);
+        this.markDirty();
+        this.flushPersistence();
+        this.notifyDirectory();
+        return { ok: true };
+      }
+      if (member.franchiseId) {
+        const fr = room.auction.franchise(member.franchiseId);
+        if (fr) fr.human = false;
+      }
+      room.participants = room.participants.filter((p) => p.clientId !== clientId);
+      this.broadcastSnapshot(room);
+      this.markDirty();
+      this.notifyDirectory();
+      return { ok: true };
+    }
+
+    member.connected = false;
+    this.broadcastSnapshot(room);
+    this.notifyDirectory();
     return { ok: true };
   }
 
@@ -534,6 +773,27 @@ export class RoomManager {
     });
     this.emitNewEvents(room, before);
     if (res.ok && !res.duplicate) this.markDirty();
+    return res;
+  }
+
+  handlePass(params: { roomId: string; clientId: string; commandId: string }): ActionResult | { ok: false; reason: string } {
+    const room = this.rooms.get(params.roomId);
+    if (!room) return { ok: false, reason: 'ROOM_NOT_FOUND' };
+    const member = room.participant(params.clientId);
+    if (!member || member.role === 'SPECTATOR' || !member.franchiseId) {
+      return { ok: false, reason: 'NOT_AUTHORIZED' };
+    }
+    const before = room.auction.sequence;
+    const res = room.auction.passLot({
+      franchiseId: member.franchiseId,
+      commandId: params.commandId,
+      now: Date.now(),
+    });
+    this.emitNewEvents(room, before);
+    if (res.ok && !res.duplicate) {
+      this.broadcastSnapshot(room);
+      this.markDirty();
+    }
     return res;
   }
 
@@ -595,6 +855,7 @@ export class RoomManager {
     room.auction.startAccelerated(Date.now(), includeAll);
     this.emitNewEvents(room, before);
     this.broadcastSnapshot(room);
+    this.notifyDirectory();
     this.markDirty();
     return { ok: true };
   }
@@ -608,11 +869,12 @@ export class RoomManager {
     if (!changed) return { ok: false, error: 'INVALID_STATE' };
     this.emitNewEvents(room, before);
     this.broadcastSnapshot(room);
+    this.notifyDirectory();
     this.markDirty();
     return { ok: true };
   }
 
-  sendChat(roomId: string, clientId: string, rawText: string): { ok: boolean; error?: string } {
+  sendChat(roomId: string, clientId: string, rawText: string): { ok: boolean; error?: string; msg?: ChatMessage } {
     if (!this.limiter.allow(`chat:${clientId}`, 8, 10_000)) return { ok: false, error: 'RATE_LIMITED' };
     const room = this.rooms.get(roomId);
     if (!room) return { ok: false, error: 'ROOM_NOT_FOUND' };
@@ -633,7 +895,7 @@ export class RoomManager {
     if (room.chat.length > 100) room.chat.shift();
     this.io.emitToRoom(room.roomId, 'chat:message', msg);
     this.markDirty();
-    return { ok: true };
+    return { ok: true, msg };
   }
 
   moderate(roomId: string, ownerClientId: string, targetClientId: string, action: 'MUTE' | 'UNMUTE' | 'KICK'): { ok: boolean; error?: string } {
@@ -652,6 +914,7 @@ export class RoomManager {
       if (sock) this.io.emitToClient(sock, 'room:kicked', { roomId: room.roomId });
     }
     this.broadcastSnapshot(room);
+    this.notifyDirectory();
     this.markDirty();
     return { ok: true };
   }
@@ -672,9 +935,11 @@ export class RoomManager {
   }
 
   handleDisconnect(socketId: string): void {
+    let dirChanged = false;
     for (const room of this.rooms.values()) {
       const clientId = room.unbindSocket(socketId);
       if (clientId) {
+        dirChanged = true;
         this.io.emitToRoom(room.roomId, 'room:connection-status', {
           roomId: room.roomId,
           clientId,
@@ -684,11 +949,20 @@ export class RoomManager {
         });
       }
     }
+    if (dirChanged) this.notifyDirectory();
   }
 
   private tickAll(): void {
     const now = Date.now();
+    let dirChanged = false;
     for (const room of this.rooms.values()) {
+      if (room.auction.phase === 'LOBBY' && !room.hasAnySocket() && now - room.createdAt > 20_000) {
+        let changed = false;
+        for (const p of room.participants) {
+          if (p.connected) { p.connected = false; changed = true; }
+        }
+        if (changed) dirChanged = true;
+      }
       const a = room.auction;
       if (a.phase === 'LOBBY' || a.phase === 'COMPLETE' || a.phase === 'PAUSED') continue;
 
@@ -737,9 +1011,11 @@ export class RoomManager {
 
       if (a.sequence !== before) {
         this.emitNewEvents(room, before);
+        if ((a.phase as string) === 'COMPLETE') dirChanged = true;
         this.markDirty();
       }
     }
+    if (dirChanged) this.notifyDirectory();
   }
 
   private broadcastSnapshot(room: ManagedRoom): void {
