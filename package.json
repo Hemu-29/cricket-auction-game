@@ -1,0 +1,13 @@
+{
+  "name": "cricket-auction",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "dev": "npm run dev -w @cricket/web",
+    "dev:server": "npm run dev -w @cricket/server",
+    "build": "npm run build -w @cricket/web",
+    "test": "npm run test -w @cricket/engine && npm run test -w @cricket/server",
+    "typecheck": "npm run typecheck -w @cricket/engine && npm run typecheck -w @cricket/server && npm run typecheck -w @cricket/web"
+  }
+}
